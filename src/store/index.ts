@@ -6,6 +6,7 @@ import {
   createSimulatedAudioTrack,
   createSimulatedVideoTrack,
   getDevices,
+  getScreenStream,
   getStream,
   setAvailableDevices,
 } from '@/utils/streamUtils'
@@ -50,6 +51,8 @@ interface VideoChatState {
   volumeMuted: boolean
   micMuted: boolean
   cameraOff: boolean
+  isScreenSharing: boolean
+  videoSource: 'camera' | 'screen'
 
   hasCamera: boolean
   hasCameraPermission: boolean
@@ -87,6 +90,8 @@ export const useVideoChatStore = defineStore('videoChatStore', {
       volumeMuted: false,
       micMuted: false,
       cameraOff: false,
+      isScreenSharing: false,
+      videoSource: 'camera',
       hasCamera: false,
       hasCameraPermission: true,
       hasMic: false,
@@ -184,6 +189,91 @@ export const useVideoChatStore = defineStore('videoChatStore', {
         if (track.kind.includes('audio')) track.enabled = !this.micMuted
       })
     },
+    async toggleScreenShare() {
+      if (this.isScreenSharing) {
+        await this.stopScreenShare()
+      } else {
+        await this.startScreenShare()
+      }
+    },
+    async startScreenShare() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+        message.error('当前浏览器不支持屏幕共享')
+        return
+      }
+      try {
+        const screenStream = await getScreenStream(this.stream)
+        if (!screenStream) {
+          message.error('屏幕共享未能启动')
+          return
+        }
+        this.stream = screenStream
+        this.localStream = screenStream
+        const visionState = useVisionStore()
+        const node = visionState.localVideoRef
+        if (node) {
+          node.srcObject = this.localStream
+          node.muted = true
+          node.play().catch(() => {})
+        }
+        if (this.peerConnection) {
+          await this.replaceVideoTrack(this.stream)
+        }
+        if (this.chatDataChannel && this.chatDataChannel.readyState === 'open') {
+          this.chatDataChannel.send(JSON.stringify({ type: 'video_source', source: 'screen' }))
+        }
+        const screenTrack = this.stream.getVideoTracks()[0]
+        if (screenTrack) {
+          screenTrack.onended = () => {
+            this.stopScreenShare()
+          }
+        }
+        this.isScreenSharing = true
+        this.videoSource = 'screen'
+      } catch (e: any) {
+        console.error('screen share error', e)
+        message.error('屏幕共享失败，请检查浏览器权限')
+      }
+    },
+    async stopScreenShare() {
+      if (!this.isScreenSharing) {
+        return
+      }
+      this.isScreenSharing = false
+      this.videoSource = 'camera'
+      if (this.hasCamera) {
+        await this.fillStream(
+          this.selectedAudioDevice?.deviceId || '',
+          this.selectedVideoDevice?.deviceId || ''
+        )
+      } else {
+        this.stream?.getVideoTracks().forEach((track) => track.stop())
+        if (this.peerConnection) {
+          const sender = this.peerConnection.getSenders().find((s) => s.track?.kind === 'video')
+          if (sender) {
+            await sender.replaceTrack(null)
+          }
+        }
+      }
+      if (this.chatDataChannel && this.chatDataChannel.readyState === 'open') {
+        this.chatDataChannel.send(JSON.stringify({ type: 'video_source', source: 'camera' }))
+      }
+    },
+    async replaceVideoTrack(stream: MediaStream) {
+      if (!this.peerConnection) {
+        return
+      }
+      const sender = this.peerConnection.getSenders().find((s) => s.track?.kind === 'video')
+      if (!sender) {
+        return
+      }
+      const track = stream.getVideoTracks()[0] || null
+      try {
+        await sender.replaceTrack(track)
+      } catch (e) {
+        console.error('replace video track failed', e)
+      }
+    },
     handleVolumeMute() {
       this.volumeMuted = !this.volumeMuted
       if (this.avatarType === 'lam') {
@@ -208,6 +298,8 @@ export const useVideoChatStore = defineStore('videoChatStore', {
       if (this.availableVideoDevices.find((video_device) => video_device.deviceId === device_id)) {
         videoDeviceId = device_id
         this.cameraOff = false
+        this.isScreenSharing = false
+        this.videoSource = 'camera'
       } else if (
         this.availableAudioDevices.find((audio_device) => audio_device.deviceId === device_id)
       ) {
@@ -243,13 +335,17 @@ export const useVideoChatStore = defineStore('videoChatStore', {
       this.hasCamera =
         devices.some((device) => device.kind === 'videoinput' && device.deviceId) &&
         this.hasCameraPermission
+      const video =
+        this.videoSource === 'screen'
+          ? false
+          : videoDeviceId && videoDeviceId !== 'default'
+            ? { deviceId: { exact: videoDeviceId } }
+            : this.hasCamera
       await getStream(
         audioDeviceId && audioDeviceId !== 'default'
           ? { deviceId: { exact: audioDeviceId } }
           : this.hasMic,
-        videoDeviceId && videoDeviceId !== 'default'
-          ? { deviceId: { exact: videoDeviceId } }
-          : this.hasCamera,
+        video,
         this.trackConstraints
       )
         .then(async (local_stream) => {
@@ -274,7 +370,7 @@ export const useVideoChatStore = defineStore('videoChatStore', {
         .catch((e) => {
           console.error('image.no_webcam_support', e)
         })
-        .finally(() => {
+        .finally(async () => {
           console.log(this.stream)
           if (!this.stream) {
             this.stream = new MediaStream()
@@ -294,6 +390,9 @@ export const useVideoChatStore = defineStore('videoChatStore', {
             node.srcObject = this.localStream
             node.muted = true
             node?.play()
+          }
+          if (this.peerConnection && this.peerConnection.connectionState === 'connected') {
+            await this.replaceVideoTrack(this.stream)
           }
         })
     },
@@ -323,7 +422,9 @@ export const useVideoChatStore = defineStore('videoChatStore', {
             this.webRTCId = webRTCId as string
             // TODO GS
             this.chatDataChannel = dataChannel as any
-
+            if (this.videoSource === 'screen' && this.chatDataChannel.readyState === 'open') {
+              this.chatDataChannel.send(JSON.stringify({ type: 'video_source', source: 'screen' }))
+            }
             if (this.avatarType && this.avatarWSRoute) {
               const ws = this.initWebsocket(this.avatarWSRoute, this.webRTCId)
               if (this.avatarType === 'lam') {

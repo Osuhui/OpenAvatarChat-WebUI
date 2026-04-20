@@ -75,6 +75,9 @@
       </div>
     </div>
 
+    <div class="action" @click="toggleScreenShare">
+      <Iconfont :icon="isScreenSharing ? Stop : PictureInPicture" />
+    </div>
     <div class="action" @click="handleVolumeMute">
       <Iconfont :icon="volumeMuted ? VolumeOff : VolumeOn" />
     </div>
@@ -96,8 +99,10 @@ import Iconfont, {
   CheckIcon,
   MicOff,
   MicOn,
+  PictureInPicture,
   SubtitleOff,
   SubtitleOn,
+  Stop,
   VolumeOff,
   VolumeOn,
 } from './Iconfont'
@@ -109,6 +114,7 @@ const {
   cameraOff,
   micMuted,
   volumeMuted,
+  isScreenSharing,
   showChatRecords,
   streamState,
 
@@ -123,6 +129,7 @@ const {
   handleVolumeMute,
   handleDeviceChange,
   handleSubtitleToggle,
+  toggleScreenShare,
 } = videoChatStore
 
 const { wrapperRect, isLandscape } = storeToRefs(visionStore)
